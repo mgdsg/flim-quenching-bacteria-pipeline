@@ -174,6 +174,16 @@ If this pipeline was used in a publication, add the reference here:
 
 ---
 
+## Acknowledgements
+
+<!-- Replace the text below with the exact acknowledgement wording and grant reference required by your FCT scholarship contract. -->
+
+This work was supported by [Fundação para a Ciência e a Tecnologia (FCT)] through [doctoral grant reference number].
+
+[Optional: thank your supervisor(s), your research unit/institute, collaborators, the microscopy facility, or anyone who contributed ideas, data or testing.]
+
+---
+
 ## License
 
 This project is released under the [MIT License](LICENSE).
