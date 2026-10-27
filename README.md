@@ -1,6 +1,6 @@
-# FLIM-FRET Bacteria Pipeline
+# FLIM Bacteria Analysis Pipeline
 
-A four-step Python pipeline for analysing **fluorescence lifetime imaging (FLIM)** data of bacteria acquired on a Leica microscope (`.lif` files). It goes from raw FLIM files to per-cell FRET efficiency, statistics, publication-ready figures and an interactive viewer for inspecting individual cells.
+A four-step Python pipeline for analysing **fluorescence lifetime imaging (FLIM)** data of bacteria acquired on a Leica microscope (`.lif` files). It goes from raw FLIM files to per-cell lifetime-based efficiency (E), statistics, publication-ready figures and an interactive viewer for inspecting individual cells.
 
 > **Status:** research code, shared as-is. Please check results against your own data before relying on them.
 
@@ -18,7 +18,7 @@ A four-step Python pipeline for analysing **fluorescence lifetime imaging (FLIM)
  02_segment_cells_cellpose.py     →  cell masks + per-cell feature tables (CSV)
       │
       ▼
- 03_analyze_fret_efficiency.py    →  QC, FRET efficiency (E), statistics, figures
+ 03_analyze_lifetime_efficiency.py →  QC, efficiency (E), statistics, figures
       │
       ▼
  04_interactive_cell_viewer.py    →  click a cell in a plot to see its images
@@ -28,8 +28,12 @@ A four-step Python pipeline for analysing **fluorescence lifetime imaging (FLIM)
 |------|--------|--------------|-------------|
 | 1 | `01_extract_phasor_lifetimes.py` | Reads Leica `.lif` FLIM files, optionally bins pixels, calibrates the phasor data, and calculates apparent lifetimes (phase τφ and modulation τm). | `*_ptau.tif`, `*_mtau.tif`, `*_i.tif`, diagnostic plots, `summary_per_file_channel_time.csv` |
 | 2 | `02_segment_cells_cellpose.py` | Aligns time points (t0, t1, t2) to t0, segments bacteria with Cellpose-SAM, and measures morphology, intensity and lifetime per cell. | `*_labels.tif`, overlay images, `*_bacteria_features_all_tiles.csv` |
-| 3 | `03_analyze_fret_efficiency.py` | Combines the CSV tables from all conditions, applies quality-control filters, optionally normalises to a reference condition, computes FRET efficiency (E1, E2, ΔE), runs statistics (cell level and field-of-view level) and makes figures. | `valid_cells.csv`, `df_long.csv`, statistics tables, figures, `run_config.json` |
+| 3 | `03_analyze_lifetime_efficiency.py` | Combines the CSV tables from all conditions, applies quality-control filters, optionally normalises to a reference condition, computes lifetime-based efficiency (E1, E2, ΔE; E = 1 − τ/τ₀, where τ₀ is the baseline lifetime), runs statistics (cell level and field-of-view level) and makes figures. | `valid_cells.csv`, `df_long.csv`, statistics tables, figures, `run_config.json` |
 | 4 | `04_interactive_cell_viewer.py` | Shows an E1 vs E2 scatter plot. Clicking a point opens the intensity, lifetime and efficiency image crops of that cell. Read-only: it does not change any files. | Interactive window only |
+
+### A note on terminology
+
+In the scripts and outputs, **"donor"** refers to imaging **channel 0 (ch0)** and **"acceptor"** refers to **channel 1 (ch1)**. These are labels for the two channels, used for naming columns, thresholds and plots. The pipeline itself only measures fluorescence lifetimes and intensities in each channel and computes the lifetime-based efficiency **E = 1 − τ/τ₀**; it makes no assumption about the underlying mechanism.
 
 ---
 
@@ -42,7 +46,7 @@ You need **Python 3.12** (the version the pipeline was developed and tested with
 
 ```bash
 conda env create -f environment.yml
-conda activate flim-fret
+conda activate flimenv
 ```
 
 3. **PyTorch (needed by Cellpose).** If you have an NVIDIA GPU, install the CUDA build of PyTorch by following the selector at [pytorch.org](https://pytorch.org/get-started/locally/). The tested version was `torch 2.5.1` with CUDA 12.1. Without a GPU, the default CPU version works.
@@ -115,7 +119,7 @@ python 02_segment_cells_cellpose.py
 ### Step 3 – Analyse and plot
 
 ```bash
-python 03_analyze_fret_efficiency.py
+python 03_analyze_lifetime_efficiency.py
 ```
 
 - Choose the folder containing the CSV files from step 2 (one CSV per condition/dataset, all in one folder).
@@ -150,7 +154,7 @@ python 04_interactive_cell_viewer.py
 .
 ├── 01_extract_phasor_lifetimes.py
 ├── 02_segment_cells_cellpose.py
-├── 03_analyze_fret_efficiency.py
+├── 03_analyze_lifetime_efficiency.py
 ├── 04_interactive_cell_viewer.py
 ├── environment.yml
 ├── README.md

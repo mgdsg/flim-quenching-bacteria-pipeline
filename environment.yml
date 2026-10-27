@@ -1,4 +1,4 @@
-name: flim-fret
+name: flimenv
 channels:
   - conda-forge
 dependencies:
