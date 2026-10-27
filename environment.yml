@@ -1,0 +1,22 @@
+name: flim-fret
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - spyder=6.1
+  - numpy
+  - pandas
+  - scipy
+  - matplotlib
+  - seaborn=0.13
+  - scikit-image
+  - scikit-learn
+  - tifffile
+  - pillow
+  - pyqt=5
+  - pip:
+      - phasorpy==0.8
+      - liffile
+      - imagecodecs
+      - cellpose==4.1.1
