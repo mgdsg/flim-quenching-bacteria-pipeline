@@ -136,6 +136,7 @@ python 03_analyze_lifetime_efficiency.py
 - The output folder is named automatically from your settings (for example `flim_results_dark_none_ptau`), so different runs never overwrite each other.
 - Quality-control thresholds (`DONOR_THRESHOLD`, `BASELINE_THRESHOLD`, `ACCEPTOR_DETECTION_THRESHOLD`, optional `MIN_COVERAGE`) are set near the top of the script and **must be adjusted to your own microscope and samples**. The values in the script are those of one dataset (see below).
 - Figures include per-condition population (mixture-model) histograms with shared axis ranges, controlled by the `POP_*` settings near the top.
+- Besides the figures, the script writes a human-readable `stats_report.txt` and a set of CSV tables. Statistics are reported at the cell level (descriptive) and at the **field-of-view (FOV) level** (inferential: tests on FOV medians and mixed models with FOV as a random effect), together with the fraction of ATTO-positive cells and of "responders" (cells whose E exceeds a threshold taken from the reference condition). Analyse each experimental set in its own folder, so that sets are not pooled in the same statistical comparisons.
 
 ### Step 4 – Explore cells interactively
 
