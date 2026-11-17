@@ -14,7 +14,9 @@ Input
 -----
 - One CSV feature table per dataset, all in a single folder
   (the 'prefix' column, or the filename text if that column is empty,
-  is used as the condition label)
+  is used as the condition label). Analyse each experimental set
+  (e.g. labelled and unlabelled) in its own folder: pooling sets adds
+  cross-set pairs and inflates the all-pairs Holm family.
 - Each table must include, per timepoint (t0, t1, t2):
     * donor (ch0) intensity and lifetime, mean and median
     * acceptor (ch1) intensity and lifetime, mean and median (t1/t2 only)
@@ -23,9 +25,16 @@ Input
 - A column identifying the field of view (FOV_COLUMN, default "position",
   e.g. p1-p6). Optional: without it the FOV-level analyses are skipped and
   all tests fall back to the cell level.
+- Optional columns (used if present):
+    * threshold_factor: intensity-threshold factor used in the phasor step
+      (recorded in stats_report.txt and run_config.json)
+    * tX_ch0_<ptau|mtau>_coverage: fraction of a cell's pixels with a valid
+      lifetime (used by the optional MIN_COVERAGE filter)
+    * morphology columns (area, eccentricity, solidity, circularity, ...)
+      for the correlation matrices and the area histogram
 - Optional packages: scikit-learn (population check)
 - Requires seaborn >= 0.13 (stripplot legend=False), plus numpy, pandas,
-  scipy, matplotlib.
+  scipy, matplotlib and tkinter (for the dialogs).
 
 Interactive prompts
 -------------------
@@ -63,19 +72,24 @@ Processing
       are rescaled (mathematically equivalent to "pre" for E, but
       leaves raw tau/intensity - and the DONOR_THRESHOLD filtering,
       which runs on intensity - untouched)
-- Computes efficiency:
+- Computes efficiency, E = 1 - tau / tau0 (tau0 = donor lifetime at t0):
     - E1 (t0->t1), E2 (t0->t2), and delta E = E2 - E1
       (mean- and median-based versions)
 - QC filtering:
-    - donor intensity >= DONOR_THRESHOLD at t0
+    - donor intensity >= DONOR_THRESHOLD at t0, and > 0 at t1 and t2
+    - donor lifetime > TAU_MIN_VALID at t1 and t2 (lifetime could be determined)
     - baseline (t0) donor lifetime > BASELINE_THRESHOLD
     - E1 and E2 within VALID_E_RANGE
     - failures are counted per criterion, and removed_cells.csv lists
       the reason(s) each cell was excluded ('qc_fail_reasons')
-    - (optional) lifetime coverage at t1 and t2 >= MIN_COVERAGE (0 = off)  
+    - (optional) lifetime coverage at t1 and t2 >= MIN_COVERAGE (0 = off)
 - Generates unique cell IDs per prefix
 - Flags ATTO detection per cell: raw acceptor intensity >
   ACCEPTOR_DETECTION_THRESHOLD at t1, t2, either or both
+- Flags RESPONDERS per cell: E1 / E2 above a threshold taken from the
+  reference condition (RESPONDER_PERCENTILE of the reference's E at that
+  timepoint, or fixed values via RESPONDER_FIXED_THR); the reference's own
+  responder fraction is ~(100 - percentile)% by construction
 - Checks intensity columns for saturation/clipping in the data itself
 - Data-driven threshold suggestions (from the reference condition; NOT applied
   automatically - run with normalization "none", then set the constants by hand).
@@ -83,20 +97,40 @@ Processing
   noise-based donor suggestions are computed from lifetimes, which depend on it.
 - Reshapes the filtered dataset into long format (one row per
   cell x timepoint) for time-resolved plotting
-- Statistics, cell level (non-parametric, Holm-corrected):
+- Statistics, cell level (non-parametric, Holm-corrected; descriptive, because
+  cells within a FOV are not independent):
     - per-condition E1/E2/dE summaries, Kruskal-Wallis, pairwise
       Mann-Whitney U + Cliff's delta (CI by bootstrapping whole FOVs)
     - paired E1 -> E2 change within each condition (Wilcoxon)
     - ATTO detection: n and % positive, Wilson CIs, Fisher's exact vs. reference
+    - Responders by E: n and % responders, Wilson CIs, Fisher's exact for ALL
+      pairs of conditions (Holm within each timepoint)
+    - ATTO-positive cells that do not respond (candidates for "associated with
+      the cell but not translocated"; an upper bound, since weak responses
+      below the threshold count as non-responders)
+    - E of ATTO-positive minus ATTO-negative cells within each condition
+      (mixed model with FOV as random effect)
 - Statistics, FOV level (cells are nested in FOVs, so FOVs are the unit):
     - FOV QC table (cells, donor intensity/lifetime, E per FOV)
     - E per FOV: Kruskal-Wallis and each condition vs. reference
       (Mann-Whitney U on FOV medians)
-    - random-intercept mixed model (FOV as random effect) for E1/E2/dE,
-      with the share of variance that lies between FOVs (ICC)
+    - E per FOV, ALL pairs of conditions (Mann-Whitney U on FOV medians), with
+      Holm over all pairs and over the vs-reference comparisons separately, and
+      'min_p_possible' (the smallest p attainable with that many FOVs; if
+      min_p_possible x number of pairs > 0.05, the test cannot reach significance
+      after Holm; only exact without tied values)
+    - random-intercept mixed model (FOV as random effect) for E1/E2/dE vs. the
+      reference, with the share of variance that lies between FOVs (ICC)
+    - ALL pairs from mixed models, each pair fitted as its own two-group model
+      (avoids borrowing variance from heterogeneous groups), with 95% CIs
+    - baseline donor lifetime (t0) per FOV, all pairs
     - ATTO detection per FOV (% positive cells per FOV, tests vs. reference)
+    - Responders per FOV (% responders per FOV, all pairs)
 - Population check: Gaussian mixture (1 vs 2 components by BIC) per
-  condition on E and on ATTO uptake; cells tagged pop_E / pop_acceptor;
+  condition on E and on ATTO uptake; 2 populations are only called if
+  BIC(1) - BIC(2) > GMM_DELTA_BIC, the smaller population holds
+  >= GMM_MIN_FRACTION of the cells and the components are
+  >= GMM_MIN_SEPARATION apart; cells tagged pop_E / pop_acceptor;
   the split is cross-tabulated against FOV to show whether it is
   biological or follows individual FOVs
 - Boxplots: significance stars (tests on FOV medians when available) and
@@ -105,12 +139,14 @@ Processing
   FOV medians are drawn on top of the cells (superplot)
 - Forest plots of effect sizes (vs. reference and within condition)
 - Produces distribution, scatter, acceptor-vs-donor, detection-rate,
-  population, correlation and histogram figures in either QC (PNG) or
-  publication (SVG) mode
-- Saves run_config.json with the settings actually used
+  responder-fraction, population (one figure per condition), correlation and
+  histogram figures in either QC (PNG) or publication (SVG) mode
+- Optional summary figures (SUMMARY_FIGS): FOV medians over the cells, and E
+  of ATTO-negative vs ATTO-positive cells
+- Saves run_config.json with the settings actually used (incl. the phasor
+  threshold factor and MIN_COVERAGE)
 
-
-Outputs (in an auto-named folder, e.g. flim_results_dark_post_Saline_ptau)
+Outputs (auto-named folder, e.g. flim_results_dark_none_ptau)
 --------------------------------------------------------------------------
 Data tables
 - threshold_estimates.csv           suggested donor / baseline-tau / acceptor thresholds
@@ -118,7 +154,8 @@ Data tables
 - removed_cells.csv                 QC-excluded cells, with 'qc_fail_reasons'
 - valid_cells.csv                   QC-passed cells, wide format, with cell_id, fov_id,
                                     prefix_original, raw acceptor intensities, ATTO flags,
-                                    lifetime coverage and pop_* labels
+                                    responder flags (resp_*), lifetime coverage and
+                                    pop_* labels
 - df_long.csv                       QC-passed cells, long format (cell x timepoint)
 - tau_summary_by_dataset.csv        donor lifetime summary statistics
 - fov_summary.csv                   one row per condition x FOV
@@ -126,7 +163,7 @@ Data tables
 Statistics
 - stats_report.txt                  human-readable report (run settings, cell-level
                                     and FOV-level results, populations, effect sizes,
-                                    suggested figure captions, caveats)
+                                    responders, suggested figure captions, caveats)
 - E_group_summary.csv               cell-level n, mean, median, SD, SEM, 95% CI
 - E_omnibus_tests.csv               Kruskal-Wallis across conditions (cells)
 - E_pairwise_tests.csv              Mann-Whitney U, Cliff's delta (+ CI), Holm p (cells)
@@ -134,19 +171,28 @@ Statistics
 - E_fov_group_summary.csv           per-condition spread of FOV medians
 - E_fov_omnibus_tests.csv           Kruskal-Wallis on FOV medians
 - E_fov_tests_vs_reference.csv      Mann-Whitney U on FOV medians vs. reference (Holm)
+- E_fov_all_pairs_tests.csv         Mann-Whitney U on FOV medians, all pairs (+ min_p_possible)
 - E_mixed_model.csv                 mixed model (random FOV intercept) vs. reference + ICC
+- E_mixed_all_pairs.csv             all pairs, one two-group mixed model each (+ 95% CI)
+- tau0_fov_all_pairs.csv            baseline donor lifetime (t0), FOV medians, all pairs
 - acceptor_detection_summary.csv    n and % ATTO-positive (cells), Wilson CIs
 - acceptor_detection_tests.csv      Fisher's exact test vs. reference (Holm)
 - acceptor_detection_by_fov.csv     % positive per FOV
 - acceptor_detection_fov_tests.csv  tests on per-FOV % positive vs. reference
 - E_by_atto_detection.csv           E1 / E2 / dE by condition and detection status
+- E_atto_pos_vs_neg.csv             E of ATTO-positive minus ATTO-negative cells (mixed model)
+- responder_summary.csv             n and % responders (cells), Wilson CIs
+- responder_tests.csv               Fisher's exact, all pairs (Holm all pairs / vs. reference)
+- responder_by_fov.csv              % responders per FOV
+- responder_fov_tests.csv           Mann-Whitney U on per-FOV % responders, all pairs
+- atto_positive_nonresponders.csv   ATTO-positive cells with E below the responder threshold
 - population_summary.csv            1 vs 2 populations per condition and feature set
 - population_by_fov.csv             share of each population in every FOV
 - boxplot_significance_tests.csv    tests behind the stars / effect labels (vs. reference)
 - within_condition_tests.csv        paired within-condition tests behind the brackets
 
 Reproducibility
-- run_config.json                   settings actually used
+- run_config.json                   settings actually used (incl. responder thresholds)
 
 Figures (PNG if PLOT_MODE == "qc", SVG if PLOT_MODE == "pub")
 - FIG_noise_vs_donor_intensity, FIG_threshold_baseline_tau, FIG_threshold_acceptor
@@ -158,7 +204,12 @@ Figures (PNG if PLOT_MODE == "qc", SVG if PLOT_MODE == "pub")
 - FIG_<y>_vs_<x>                    scatter plots (per timepoint / population level)
 - FIG_acceptor_t1_t2_vs_donor_t0 (+ _by_condition)
 - FIG_ATTO_detection_rate
-- FIG_populations_<set>_<feature>   histograms with the fitted mixture (t1 and t2)
+- FIG_responder_fraction            % responders (E above reference threshold), t1 / t2
+- FIG_E_fov[_<SET_LABEL>]           cells + FOV medians per condition, t1 and t2 panels
+- FIG_E_by_ATTO_status              E of ATTO-negative vs ATTO-positive cells, t1 and t2 panels
+- FIG_populations_<set>_<feature>_<condition>
+                                    one figure per condition and timepoint:
+                                    histogram with the fitted mixture
 - corr_all_datasets, corr_<condition>, hist_area
 
 """
@@ -172,8 +223,8 @@ PLOT_MODE = "qc"                # "qc" = PNG, "pub" = SVG
 
 TAU_MIN_VALID = 1               # ps; tau <= this = lifetime could not be determined
 
-BASELINE_THRESHOLD = 750        # minimum median tau in t0 to consider (Controls set: 2500; ATTO set: 750)
-DONOR_THRESHOLD = 85            # minimum median donor intensity at t0 (Controls set: 160; ATTO set: 85); t1/t2 only need to be > 0
+BASELINE_THRESHOLD = 750        # minimum median tau in t0 to consider
+DONOR_THRESHOLD = 85            # minimum median donor intensity at t0 (t1/t2 only need to be > 0)
 VALID_E_RANGE = (-0.2, 1.2)     # valid efficiency range
 MIN_COVERAGE = 0.0              # min fraction of the cell with a valid lifetime at t1 and t2 (0 = off)
 
@@ -186,6 +237,13 @@ ACC_INTENSITY_LOG = False       # True = log y-axis on the acceptor-vs-donor plo
 THR_K = 4                       # baseline tau: median - K x robust SD
 ACC_PERCENTILE = 99.9           # acceptor: percentile of the reference cells (1 - this = false-positive rate)
 ACC_MIN_REF_CELLS = 100         # warn if the reference has fewer cells than this (percentile gets unreliable)
+
+# Responders by E: a cell "responds" at t1/t2 if its E is ABOVE a threshold.
+# Threshold = this percentile of the reference condition's E at that timepoint
+# (1 - percentile/100 = false-positive rate). Set RESPONDER_FIXED_THR to override,
+# e.g. {"E1": 0.10, "E2": 0.10}.
+RESPONDER_PERCENTILE = 99
+RESPONDER_FIXED_THR = None
 
 STATS_ALPHA = 0.05
 
@@ -215,6 +273,14 @@ POP_Y_HEADROOM = 1.15           # space above the tallest bar
 POP_YLIM = {"E": (0, 10),       # fixed y-range (density) per feature set; None = automatic
             "acceptor": (0, 10)}
 
+# Optional summary figures (layout)
+SUMMARY_FIGS = True             # True = also make the FOV-median and E-by-ATTO-status figures
+SET_LABEL = ""                  # used in file names, e.g. "Set2" -> fig_E_fov_Set2
+E_AXIS_LIMITS = (-0.2,0.8)      # e.g. (-0.2, 0.8): axis range for E1/E2 in scatters and FOV figures
+E_OVERVIEW_YLIM = (-0.2,1.0)    # e.g. (-0.2, 1.0): y-range of the E-over-time boxplots, so sets can share it
+OPEN_FOVS = []                  # FOVs drawn as open symbols, e.g. [("POC", "p3", "E2")]
+                                # = (condition, value of FOV_COLUMN, "E1"/"E2")
+
 # Field of view (FOV) handling
 FOV_COLUMN = "position"         # CSV column that identifies the field of view (e.g. p1-p6)
 FOV_MIN_FOVS = 3                # minimum FOVs per condition for FOV-level tests / bootstraps
@@ -224,6 +290,11 @@ STAR_TEST = "fov"               # stars/brackets: "fov" = tests on FOV medians (
 CLUSTER_BOOT = True             # effect-size CIs: resample whole FOVs (True) or cells (False)
 SHOW_FOV_POINTS = True          # superplot: FOV medians drawn on top of the cells
 
+SCATTER_CELL_SIZE = 6           # size of single-cell dots in the E1-vs-E2 type scatters (was POINT_SIZE = 4)
+SCATTER_SHOW_FOV = True         # overlay FOV medians (one outlined dot per condition x FOV)
+SCATTER_FOV_SIZE = 12           # size of the FOV-median dots
+SCATTER_SHOW_MEAN = False       # also draw the old condition-mean marker
+
 # Population check (Gaussian mixture, 1 vs 2 components chosen by BIC)
 GMM_MIN_CELLS = 25              # skip conditions with fewer cells
 GMM_MIN_FRACTION = 0.05         # the smaller population must hold >= 5% of cells
@@ -231,7 +302,7 @@ GMM_DELTA_BIC = 10              # BIC(1) - BIC(2) must exceed this to call 2 pop
 GMM_MIN_SEPARATION = 3          # ...and the two components must be this far apart
                                 # (Mahalanobis distance; guards against splitting one skewed/noisy peak)
 GMM_FEATURE_SETS = {            # fitted separately per condition and feature set
-    "E":        ["E1_median", "E2_median"],        # eficiency response
+    "E":        ["E1_median", "E2_median"],        # efficiency response
     "acceptor": ["log10_acc_t1", "log10_acc_t2"],  # ATTO uptake (log raw intensity)
 }
 # Columns averaged within each population in population_summary.csv
@@ -253,11 +324,14 @@ TAU_TYPE = "ptau"               # "ptau" | "mtau"
 LINE_COLOR = "white" if DARK_MODE else "black"   # re-set after the dialog
 
 
+
+
+
 #%%
 # ============================================================
 # IMPORTS & SETUP
 # ============================================================
-import os, sys, glob, json, itertools, datetime
+import os, sys, glob, json, itertools, datetime, math, re
 import numpy as np
 import pandas as pd
 import seaborn as sns
@@ -950,6 +1024,33 @@ if HAVE_DETECTION:
 else:
     print_warning("Acceptor intensity columns (t1/t2_ch1_i_median) missing - detection analysis skipped.")
 
+# ------------------------------------------------------------
+# Responder flags (E above a threshold set from the reference condition)
+# ------------------------------------------------------------
+HAVE_RESP = False
+RESP_THR = {}
+RESP_BASIS = ("fixed values" if RESPONDER_FIXED_THR
+              else f"{RESPONDER_PERCENTILE}th percentile of {NORMALIZATION_REFERENCE}")
+_refm = df_all["prefix"] == NORMALIZATION_REFERENCE
+if _refm.any():
+    if _refm.sum() < ACC_MIN_REF_CELLS:
+        print_warning(f"Only {_refm.sum()} reference cells: responder threshold is poorly determined.")
+    for _k in ("1", "2"):
+        if RESPONDER_FIXED_THR:
+            _thr = float(RESPONDER_FIXED_THR[f"E{_k}"])
+        else:
+            _thr = float(np.nanpercentile(df_all.loc[_refm, f"E{_k}_median"], RESPONDER_PERCENTILE))
+        RESP_THR[f"t{_k}"] = _thr
+        df_all[f"resp_t{_k}"] = df_all[f"E{_k}_median"] > _thr
+    df_all["resp_any"] = df_all["resp_t1"] | df_all["resp_t2"]
+    df_all["resp_both"] = df_all["resp_t1"] & df_all["resp_t2"]
+    HAVE_RESP = True
+    print_success(f"Responder thresholds (E > x): t1 {RESP_THR['t1']:.3f}, t2 {RESP_THR['t2']:.3f} "
+                  f"({RESP_BASIS}); {int(df_all['resp_any'].sum())} / {len(df_all)} cells "
+                  f"respond at t1 and/or t2")
+else:
+    print_warning(f"Reference '{NORMALIZATION_REFERENCE}' not in data - responder analysis skipped.")
+    
 df_all.to_csv(os.path.join(output_path, "valid_cells.csv"), index=False)
 print_success(f"Saved: valid_cells.csv ({len(df_all)} rows)")
 
@@ -1065,10 +1166,10 @@ AXIS_LABELS = {
     "minor_axis_length": "Minor axis length [px]",
 
     # FLIM
-    "E_median": "Efficiency (E)",
-    "E1_median": "E1",
-    "E2_median": "E2",
-    "dE_median": "$\\Delta$E",
+    "E_median": "Efficiency ($E$)",
+    "E1_median": "$E_1$",
+    "E2_median": "$E_2$",
+    "dE_median": "$\\Delta E$",
 
     # Donor
     "ch0_tau_median": "Donor lifetime $\\tau$ [ps]",
@@ -1094,7 +1195,7 @@ AXIS_LABELS = {
 
 def pretty_label(name):
     label = AXIS_LABELS.get(name, name)
-    return label.replace("$\\tau$", TAU_SYMBOL)
+    return fmt_time(label.replace("$\\tau$", TAU_SYMBOL))
 
 # Only E axes are fixed. INTENSITY LIMITS ARE DELIBERATELY NOT SET so that
 # high-intensity ATTO cells are never clipped (matplotlib autoscales).
@@ -1103,6 +1204,8 @@ AXIS_LIMITS = {
     "E1_median": VALID_E_RANGE,
     "E2_median": VALID_E_RANGE,
 }
+if E_AXIS_LIMITS:
+    AXIS_LIMITS.update({"E1_median": E_AXIS_LIMITS, "E2_median": E_AXIS_LIMITS})
 
 # ============================================================
 # GLOBAL CATEGORICAL ORDERING (after optional renaming)
@@ -1123,12 +1226,12 @@ _BASE_PALETTE = {
     "PNA ATTO":       "#1f77b4",
     "8APNA ATTO":     "#ff7f0e",
     "8TAPNA ATTO":    "#2ca02c",
-    "PNAP ATTO":      "#d62728",
+    "PNAP ATTO":      "#e377c2",   # pink (was #d62728)
 
     "PNA Control":    "#6baed6",
     "8APNA Control":  "#f5a45d",
     "8TAPNA Control": "#74c476",
-    "PNAP Control":   "#ed6a6a",
+    "PNAP Control":   "#f7b6d2",   # light pink (was #ed6a6a)
 
     "Saline Control": "#9467bd",
 }
@@ -1139,10 +1242,19 @@ for _p, _c in zip(_extra, sns.color_palette("husl", max(len(_extra), 1))):
     DATASET_PALETTE[_p] = mcolors.to_hex(_c)
 
 TIME_PALETTE = {
-    "t0": "#4c78a8",
-    "t1": "#f58518",
-    "t2": "#54a24b"
-}
+    "t0": "#17becf",   # cyan
+    "t1": "#bcbd22",   # olive
+    "t2": "#8c564b"    # brown
+}   
+
+def fmt_time(s):
+    """'t1' -> '$t_1$', also inside longer labels such as 't2 vs t0'."""
+    return re.sub(r"\bt([012])\b", r"$t_\1$", str(s))    
+    
+#     "t0": "#4c78a8",
+#     "t1": "#f58518",
+#     "t2": "#54a24b"
+# }
 
 GRID_STYLE = dict(
     linestyle="-",
@@ -1184,8 +1296,8 @@ def clean_legend(ax, title=None):
     if ax.legend_:
         ax.legend_.remove()
 
-    ax.legend(uniq.values(), uniq.keys(), title=title, **LEGEND_KWARGS)
-
+    ax.legend(uniq.values(), [fmt_time(k) for k in uniq.keys()], title=title, **LEGEND_KWARGS)
+    
 def style_legend_text(legend):
     if legend is None:
         return
@@ -1534,7 +1646,7 @@ def _draw_forest(d, conds, series, colors, xlabel, title, legend_title, filename
         ax.errorbar(est[ok], y[ok],
                     xerr=[np.clip(est - lo, 0, None)[ok], np.clip(hi - est, 0, None)[ok]],
                     fmt="o", ms=3, color=colors[s], ecolor=colors[s],
-                    elinewidth=LINE_WIDTH * 1.5, capsize=1.5, label=s)
+                    elinewidth=LINE_WIDTH * 1.5, capsize=1.5, label=fmt_time(s))
     ax.set_yticks(range(len(conds)))
     ax.set_yticklabels(conds)
     ax.invert_yaxis()
@@ -1653,6 +1765,8 @@ def plot_channel_over_time(channel, stats_ref=None, annotate="stars"):
                                present_times, stats_ref, annotate)
 
     suffix = "" if stats_ref is None else ("_stats" if annotate == "stars" else "_effect")
+    if channel == "E_median" and E_OVERVIEW_YLIM:
+        ax.set_ylim(E_OVERVIEW_YLIM)
     save_figure(fig, f"FIG_{channel}_over_time{suffix}")
 
 # ============================================================
@@ -1698,6 +1812,9 @@ def plot_scatter(data, channel_x, channel_y, facet_time=True,
     g.set_axis_labels(pretty_label(channel_x), pretty_label(channel_y))
     g.set_titles(col_template="{col_name}")
 
+    for ax in g.axes.flat:
+        ax.set_title(fmt_time(ax.get_title()))    
+
     g.add_legend(title="Condition")
     g._legend.set_bbox_to_anchor((1.02, 0.5))
     g._legend.set_frame_on(False)
@@ -1736,26 +1853,35 @@ def plot_scatter_pop(data, channel_x, channel_y, filename=None, xlim=None, ylim=
 
     fig, ax = plt.subplots(figsize=PLOT_SIZE)
 
+    # single cells (background)
     sns.scatterplot(
         data=sub, x=channel_x, y=channel_y, hue="prefix",
         hue_order=present_ds, palette=DATASET_PALETTE,
-        s=POINT_SIZE, alpha=POINT_ALPHA, ax=ax, zorder=3
+        s=SCATTER_CELL_SIZE, alpha=POINT_ALPHA, linewidth=0, ax=ax, zorder=3
     )
 
-    centers = (
-        sub.groupby("prefix", observed=True)[[channel_x, channel_y]]
-        .mean().reset_index()
-    )
+    # FOV medians (highlighted): one dot per condition x FOV
+    if SCATTER_SHOW_FOV and HAVE_FOV and sub["fov_id"].notna().any():
+        fm = (sub.dropna(subset=["fov_id"])
+                 .groupby(["prefix", "fov_id"], observed=True)[[channel_x, channel_y]]
+                 .median().reset_index())
+        for _, r in fm.iterrows():
+            ax.scatter(r[channel_x], r[channel_y],
+                       s=SCATTER_FOV_SIZE, marker="o",
+                       color=DATASET_PALETTE[r["prefix"]],
+                       edgecolor=LINE_COLOR, linewidth=LINE_WIDTH * 1.5,
+                       alpha=1, zorder=5)
 
-    for _, row in centers.iterrows():
-        prefix = row["prefix"]
-        ax.scatter(
-            row[channel_x], row[channel_y],
-            s=POINT_SIZE * 3, marker="o",
-            color=DATASET_PALETTE[prefix],
-            edgecolor=LINE_COLOR, linewidth=LINE_WIDTH,
-            alpha=1, zorder=4
-        )
+    # optional condition means (old behaviour)
+    if SCATTER_SHOW_MEAN:
+        centers = (sub.groupby("prefix", observed=True)[[channel_x, channel_y]]
+                      .mean().reset_index())
+        for _, row in centers.iterrows():
+            ax.scatter(row[channel_x], row[channel_y],
+                       s=SCATTER_FOV_SIZE * 1.5, marker="D",
+                       color=DATASET_PALETTE[row["prefix"]],
+                       edgecolor=LINE_COLOR, linewidth=LINE_WIDTH,
+                       alpha=1, zorder=6)
 
     ax.set_xlabel(pretty_label(channel_x))
     ax.set_ylabel(pretty_label(channel_y))
@@ -1775,7 +1901,6 @@ def plot_scatter_pop(data, channel_x, channel_y, filename=None, xlim=None, ylim=
     sns.despine(ax=ax)
 
     save_figure(fig, filename or f"FIG_{channel_y}_vs_{channel_x}")
-
 
 # ============================================================
 # ACCEPTOR (ATTO) INTENSITY at t1/t2  vs  DONOR INTENSITY at t0
@@ -1855,7 +1980,7 @@ def plot_acceptor_vs_donor_t0(data, filename="FIG_acceptor_t1_t2_vs_donor_t0"):
                       markerfacecolor=color, markeredgewidth=0, color=color,
                       alpha=POINT_ALPHA, label=label)
     cond_handles = [_handle("o", DATASET_PALETTE[p], p) for p in present_ds]
-    time_handles = [_handle(markers[t], LINE_COLOR, t) for t in ("t1", "t2")]
+    time_handles = [_handle(markers[t], LINE_COLOR, fmt_time(t)) for t in ("t1", "t2")]
     leg_kw = dict(frameon=False, loc="upper left")
     leg1 = ax.legend(handles=cond_handles, title="Condition",
                      bbox_to_anchor=(1.02, 1), **leg_kw)
@@ -1896,6 +2021,9 @@ def plot_acceptor_vs_donor_t0_by_condition(data, filename="FIG_acceptor_t1_t2_vs
     g.set_axis_labels("Donor intensity t0 [a.u.]", "Acceptor intensity [a.u.]")
     g.add_legend(title="Time")
     style_legend_text(g._legend)
+    
+    for txt in g._legend.get_texts():
+        txt.set_text(fmt_time(txt.get_text()))
 
     for ax in g.axes.flat:
         if ACC_INTENSITY_LOG:
@@ -1908,7 +2036,7 @@ def plot_acceptor_vs_donor_t0_by_condition(data, filename="FIG_acceptor_t1_t2_vs
     save_figure(g.fig, filename)
 
 
-def plot_detection_rates(summary, filename="FIG_ATTO_detection_rate"):
+def plot_detection_rates(summary, filename="FIG_ATTO_detection_rate", ylabel=None):
     """Grouped bars: % of cells with acceptor intensity above threshold at
     t1 and t2 per condition, with Wilson 95% CIs."""
     conds = [p for p in DATASET_ORDER if p in summary.index]
@@ -1925,7 +2053,7 @@ def plot_detection_rates(summary, filename="FIG_ATTO_detection_rate"):
         lo = summary.loc[conds, f"ci_low_{t}"].to_numpy()
         hi = summary.loc[conds, f"ci_high_{t}"].to_numpy()
         ax.bar(pos, pct, width=w, color=TIME_PALETTE[t], alpha=0.6,
-               edgecolor=LINE_COLOR, linewidth=LINE_WIDTH, label=t)
+               edgecolor=LINE_COLOR, linewidth=LINE_WIDTH, label=fmt_time(t))
         ax.errorbar(pos, pct, yerr=[np.clip(pct - lo, 0, None), np.clip(hi - pct, 0, None)], fmt="none",
                     ecolor=LINE_COLOR, elinewidth=LINE_WIDTH, capsize=2)
 
@@ -1934,7 +2062,7 @@ def plot_detection_rates(summary, filename="FIG_ATTO_detection_rate"):
     wrap_condition_labels(ax)
     ax.set_ylim(0, 105)
     ax.set_xlabel("Condition")
-    ax.set_ylabel(f"Cells with acceptor intensity\n> {ACCEPTOR_DETECTION_THRESHOLD} [%]")
+    ax.set_ylabel(ylabel or f"Cells with acceptor intensity\n> {ACCEPTOR_DETECTION_THRESHOLD} [%]")
     leg = ax.legend(title="Time", **LEGEND_KWARGS)
     style_legend_text(leg)
 
@@ -1986,8 +2114,8 @@ def plot_noise_vs_intensity(df_pre, ref, n_bins=8, tol=1.25, min_cells=25):
         ax.scatter(x, y, s=POINT_SIZE, alpha=POINT_ALPHA, color=DATASET_PALETTE.get(ref, "gray"))
         ax.errorbar(xc, med, yerr=sd, fmt="o-", ms=3, color=LINE_COLOR, lw=LINE_WIDTH, capsize=2)
         ax.axhline(0, color=LINE_COLOR, lw=LINE_WIDTH, ls=":")
-        ax.set_title(f"E{k} in {ref}")
-        ax.set_ylabel(f"E{k}")
+        ax.set_title(f"$E_{k}$ in {ref}")
+        ax.set_ylabel(f"$E_{k}$")
         add_full_grid(ax); sns.despine(ax=ax)
 
         ax = axes[1, j]
@@ -1997,7 +2125,7 @@ def plot_noise_vs_intensity(df_pre, ref, n_bins=8, tol=1.25, min_cells=25):
             ax.axvline(thr, color="#d62728", lw=LINE_WIDTH * 1.5)
             ax.text(thr, ax.get_ylim()[1], f" {thr:.0f}", color="#d62728", va="top", fontsize=7)
         ax.set_xscale("log")
-        ax.set_xlabel("Limiting donor intensity min(t0, t%s) [a.u.]" % k)
+        ax.set_xlabel("Limiting donor intensity min($t_0$, $t_%s$) [a.u.]" % k)
         ax.set_ylabel("Robust SD of E")
         add_full_grid(ax); sns.despine(ax=ax)
 
@@ -2586,8 +2714,6 @@ def plot_population_fits(fits, fs_name, j, bins=None):
         add_horizontal_grid(ax)
         sns.despine(ax=ax)
         save_figure(fig, f"FIG_populations_{fs_name}_{feat}_{g}")
-
-
 def build_fov_summary(df):
     """One row per condition x FOV: cells, donor intensity / lifetime per timepoint,
     E, raw acceptor intensity and % ATTO-positive. Useful for spotting odd FOVs."""
@@ -2681,7 +2807,7 @@ def fit_random_intercept(y, X, groups):
         lam = 1e-9
     beta, XtVX, s2 = solve(lam)
     cov = s2 * np.linalg.inv(XtVX)
-    return dict(beta=beta, se=np.sqrt(np.diag(cov)), var_u=lam * s2, var_e=s2,
+    return dict(beta=beta, se=np.sqrt(np.diag(cov)), cov=cov, var_u=lam * s2, var_e=s2,
                 icc=lam / (1 + lam), df=G - p, n_groups=G)
 
 
@@ -2762,6 +2888,206 @@ def run_fov_detection(df, ref):
     return pd.DataFrame(summ), pd.DataFrame(tests), per
 
 
+def _add_holm_pairs(block):
+    """Adds Holm p (all pairs of the block, and vs. reference only) + stars, in place."""
+    if not block:
+        return
+    adj_all = holm_adjust([r["p_raw"] for r in block])
+    ref_idx = [i for i, r in enumerate(block) if r["involves_reference"]]
+    adj_ref = holm_adjust([block[i]["p_raw"] for i in ref_idx])
+    for i, r in enumerate(block):
+        r["p_holm_all_pairs"] = adj_all[i]
+        r["p_holm_vs_reference"] = np.nan
+        r["stars_all_pairs"] = p_to_stars(adj_all[i])
+    for j, i in enumerate(ref_idx):
+        block[i]["p_holm_vs_reference"] = adj_ref[j]
+
+
+def fov_pair_tests(per, measures, present, ref):
+    """All pairwise comparisons between conditions on per-FOV values (Mann-Whitney U,
+    Cliff's delta on FOV values), Holm-corrected within each measure. 'min_p_possible' is the
+    smallest p the test can give for those FOV counts: if min_p_possible x n_pairs > 0.05,
+    significance after Holm is mathematically impossible."""
+    rows = []
+    for m in measures:
+        s = {p: per.loc[per["prefix"] == p, m].dropna().to_numpy() for p in present}
+        s = {p: v for p, v in s.items() if len(v) >= FOV_MIN_FOVS}
+        block = []
+        for a, b in itertools.combinations(list(s), 2):
+            if a == ref:
+                a, b = b, a
+            try:
+                _, pv = sps.mannwhitneyu(s[a], s[b], alternative="two-sided")
+            except ValueError:
+                pv = np.nan
+            d = cliffs_delta(s[a], s[b])
+            block.append(dict(measure=m, group_a=a, group_b=b,
+                              n_fov_a=len(s[a]), n_fov_b=len(s[b]),
+                              median_a=np.median(s[a]), median_b=np.median(s[b]),
+                              median_diff_a_minus_b=np.median(s[a]) - np.median(s[b]),
+                              cliffs_delta=d, cliffs_magnitude=cliffs_magnitude(d),
+                              p_raw=pv,
+                              min_p_possible=2 / math.comb(len(s[a]) + len(s[b]), len(s[a])),
+                              involves_reference=(b == ref)))
+        _add_holm_pairs(block)
+        rows.extend(block)
+    return pd.DataFrame(rows)
+
+
+def run_fov_all_pairs(df, ref):
+    """E1/E2/dE: every condition vs. every other, MWU on FOV medians."""
+    ms = ["E1_median", "E2_median", "dE_median"]
+    d = df.dropna(subset=["fov_id"])
+    fm = d.groupby(["prefix", "fov_id"])[ms].median().reset_index()
+    present = [p for p in DATASET_ORDER if p in set(fm["prefix"])]
+    return fov_pair_tests(fm, ms, present, ref)
+
+
+def run_mixed_all_pairs(df, ref):
+    """All pairs, each from its OWN two-group model  E ~ condition + (1 | FOV).
+    Fitting pairs separately avoids borrowing variance from other (e.g. heterogeneous)
+    groups. Wald t, between-within df, Holm over all pairs per metric."""
+    rows = []
+    for col in ["E1_median", "E2_median", "dE_median"]:
+        d = df[["prefix", "fov_id", col]].replace([np.inf, -np.inf], np.nan).dropna()
+        nf = d.groupby("prefix")["fov_id"].nunique()
+        keep = [p for p in DATASET_ORDER if p in nf.index and nf[p] >= FOV_MIN_FOVS]
+        block = []
+        for a, b in itertools.combinations(keep, 2):
+            if a == ref:
+                a, b = b, a
+            s = d[d["prefix"].isin([a, b])]
+            X = np.column_stack([np.ones(len(s)), (s["prefix"] == a).to_numpy(float)])
+            try:
+                fit = fit_random_intercept(s[col].to_numpy(), X, s["fov_id"].to_numpy())
+            except Exception as exc:
+                print_warning(f"Mixed pair fit failed {col} {a} vs {b} ({type(exc).__name__})")
+                continue
+            diff, se, df_ = fit["beta"][1], fit["se"][1], fit["df"]
+            tcrit = sps.t.ppf(0.975, df_) if df_ > 0 else np.nan
+            pv = 2 * sps.t.sf(abs(diff / se), df_) if (df_ > 0 and se > 0) else np.nan
+            block.append(dict(measure=col, group_a=a, group_b=b, diff_a_minus_b=diff, se=se,
+                              ci_low=diff - tcrit * se, ci_high=diff + tcrit * se, df=df_,
+                              p_raw=pv, icc_fov=fit["icc"], involves_reference=(b == ref)))
+        _add_holm_pairs(block)
+        rows.extend(block)
+    return pd.DataFrame(rows)
+
+
+def run_responder_analysis(df, ref):
+    """Fraction of responders (E above the reference-derived threshold), cell level:
+    n, %, Wilson CI, and Fisher's exact test for ALL pairs of conditions (Holm within
+    each timepoint; also Holm vs. reference only). Optimistic: cells are nested in FOVs."""
+    present = [p for p in DATASET_ORDER if p in set(df["prefix"])]
+    rows = []
+    for p in present:
+        sub = df[df["prefix"] == p]
+        n = len(sub)
+        row = dict(group=p, n_cells=n)
+        for t in ("t1", "t2", "any", "both"):
+            k = int(sub[f"resp_{t}"].sum())
+            lo, hi = wilson_ci(k, n)
+            row.update({f"n_pos_{t}": k, f"pct_pos_{t}": 100 * k / n if n else np.nan,
+                        f"ci_low_{t}": lo, f"ci_high_{t}": hi})
+        rows.append(row)
+    summary = pd.DataFrame(rows).set_index("group", drop=False)
+
+    tests = []
+    for t in ("t1", "t2", "any"):
+        block = []
+        for a, b in itertools.combinations(present, 2):
+            if a == ref:
+                a, b = b, a
+            ka, na = int(summary.loc[a, f"n_pos_{t}"]), int(summary.loc[a, "n_cells"])
+            kb, nb = int(summary.loc[b, f"n_pos_{t}"]), int(summary.loc[b, "n_cells"])
+            odds, pf = sps.fisher_exact([[ka, na - ka], [kb, nb - kb]])
+            block.append(dict(timepoint=t, group_a=a, group_b=b, pos_a=ka, n_a=na, pos_b=kb, n_b=nb,
+                              pct_a=100 * ka / na, pct_b=100 * kb / nb,
+                              odds_ratio=odds, p_raw=pf, involves_reference=(b == ref)))
+        _add_holm_pairs(block)
+        tests.extend(block)
+    return summary, pd.DataFrame(tests)
+
+
+def run_responder_fov(df, ref):
+    """Responders with the FOV as the unit: % responders per FOV, then all pairs of
+    conditions (MWU on the per-FOV %, Holm)."""
+    d = df.dropna(subset=["fov_id"])
+    per = d.groupby(["prefix", "fov_id"]).agg(
+        n_cells=("cell_id", "size"), fov=(FOV_COLUMN, "first"),
+        pct_resp_t1=("resp_t1", lambda s: 100 * s.mean()),
+        pct_resp_t2=("resp_t2", lambda s: 100 * s.mean()),
+        pct_resp_any=("resp_any", lambda s: 100 * s.mean())).reset_index()
+    present = [p for p in DATASET_ORDER if p in set(per["prefix"])]
+    tests = fov_pair_tests(per, ["pct_resp_t1", "pct_resp_t2", "pct_resp_any"], present, ref)
+    return per, tests
+
+
+def run_atto_vs_responder(df):
+    """Per condition and timepoint: ATTO-positive cells that do NOT respond (E <= threshold).
+    Candidates for 'associated with the cell but not translocated' (an upper bound: weak true
+    responses can fall under a conservative threshold). Reports the fraction (Wilson CI), its
+    range across FOVs, and Fisher's exact test of ATTO status vs. responder status."""
+    rows = []
+    for g in [p for p in DATASET_ORDER if p in set(df["prefix"])]:
+        for t in ("t1", "t2"):
+            s = (df[df["prefix"] == g][[f"atto_pos_{t}", f"resp_{t}", "fov_id"]]
+                 .dropna(subset=[f"atto_pos_{t}", f"resp_{t}"]))
+            a, r = s[f"atto_pos_{t}"].astype(bool), s[f"resp_{t}"].astype(bool)
+            n_a = int(a.sum())
+            if n_a == 0:
+                continue
+            k = int((a & ~r).sum())
+            lo, hi = wilson_ci(k, n_a)
+            per = (a & ~r)[a].groupby(s.loc[a, "fov_id"]).mean() * 100
+            tab = [[int((a & r).sum()), int((a & ~r).sum())],
+                   [int((~a & r).sum()), int((~a & ~r).sum())]]
+            try:
+                _, pf = sps.fisher_exact(tab)
+            except ValueError:
+                pf = np.nan
+            rows.append(dict(group=g, timepoint=t, n_atto_pos=n_a, n_atto_pos_nonresponder=k,
+                             pct_nonresponder_of_atto_pos=100 * k / n_a, ci_low=lo, ci_high=hi,
+                             fov_pct_min=per.min(), fov_pct_max=per.max(),
+                             n_atto_neg=int((~a).sum()), n_atto_neg_responder=int((~a & r).sum()),
+                             p_fisher_atto_vs_resp=pf))
+    return pd.DataFrame(rows)
+
+
+def run_atto_e_contrast(df):
+    """Within each condition: E of ATTO-positive minus ATTO-negative cells at the same
+    timepoint, E ~ atto + (1 | FOV). df = n - n_fov - 1 (atto varies within FOV).
+    Holm across conditions x timepoints."""
+    rows = []
+    for g in [p for p in DATASET_ORDER if p in set(df["prefix"])]:
+        for t, col in (("t1", "E1_median"), ("t2", "E2_median")):
+            s = (df[df["prefix"] == g][[col, f"atto_pos_{t}", "fov_id"]]
+                 .replace([np.inf, -np.inf], np.nan).dropna())
+            pos = s[f"atto_pos_{t}"].astype(bool)
+            if pos.sum() < 5 or (~pos).sum() < 5:
+                rows.append(dict(group=g, timepoint=t, n_pos=int(pos.sum()), n_neg=int((~pos).sum()),
+                                 note="too few cells in one class"))
+                continue
+            X = np.column_stack([np.ones(len(s)), pos.to_numpy(float)])
+            try:
+                fit = fit_random_intercept(s[col].to_numpy(), X, s["fov_id"].to_numpy())
+            except Exception as exc:
+                rows.append(dict(group=g, timepoint=t, note=f"fit failed ({type(exc).__name__})"))
+                continue
+            diff, se = fit["beta"][1], fit["se"][1]
+            dfw = len(s) - fit["n_groups"] - 1
+            tc = sps.t.ppf(0.975, dfw)
+            rows.append(dict(group=g, timepoint=t, n_pos=int(pos.sum()), n_neg=int((~pos).sum()),
+                             median_pos=s.loc[pos, col].median(), median_neg=s.loc[~pos, col].median(),
+                             diff_pos_minus_neg=diff, ci_low=diff - tc * se, ci_high=diff + tc * se,
+                             p_raw=2 * sps.t.sf(abs(diff / se), dfw), icc_fov=fit["icc"]))
+    out = pd.DataFrame(rows)
+    if "p_raw" in out.columns:
+        out["p_holm"] = holm_adjust(out["p_raw"].to_numpy())
+        out["stars"] = out["p_holm"].map(p_to_stars)
+    return out
+
+
 def populations_by_fov(df, feature_sets):
     """For conditions called '2 populations': share of the 'high' population in each
     FOV, and how much of the split is explained by the FOV (100% = the two populations
@@ -2812,6 +3138,7 @@ print_success("Saved: E_group_summary / E_omnibus_tests / E_pairwise_tests / E_p
 
 det_summary, det_tests = None, None
 E_by_det = None
+atto_E = None
 if HAVE_DETECTION:
     det_summary, det_tests = run_detection_analysis(df_all, ACCEPTOR_DETECTION_THRESHOLD, stats_ref)
     det_summary.to_csv(os.path.join(output_path, "acceptor_detection_summary.csv"), index=False)
@@ -2826,7 +3153,33 @@ if HAVE_DETECTION:
     print_success("Saved: acceptor_detection_summary / acceptor_detection_tests / E_by_atto_detection (.csv)")
 
     plot_detection_rates(det_summary)
+    
+    if HAVE_FOV:
+        atto_E = run_atto_e_contrast(df_all)
+        atto_E.to_csv(os.path.join(output_path, "E_atto_pos_vs_neg.csv"), index=False)
+        print_success("Saved: E_atto_pos_vs_neg.csv")
 
+# ------------------------------------------------------------
+# Fraction of responders by E
+# ------------------------------------------------------------
+resp_summary = resp_tests = resp_per_fov = resp_fov_tests = atto_resp = None
+if HAVE_RESP:
+    resp_summary, resp_tests = run_responder_analysis(df_all, stats_ref)
+    resp_summary.to_csv(os.path.join(output_path, "responder_summary.csv"), index=False)
+    resp_tests.to_csv(os.path.join(output_path, "responder_tests.csv"), index=False)
+    print_success("Saved: responder_summary / responder_tests (.csv)")
+    plot_detection_rates(resp_summary, filename="FIG_responder_fraction",
+                         ylabel="Responders [%]")
+    if HAVE_DETECTION:
+        atto_resp = run_atto_vs_responder(df_all)
+        atto_resp.to_csv(os.path.join(output_path, "atto_positive_nonresponders.csv"), index=False)
+        print_success("Saved: atto_positive_nonresponders.csv")
+    if HAVE_FOV:
+        resp_per_fov, resp_fov_tests = run_responder_fov(df_all, stats_ref)
+        resp_per_fov.to_csv(os.path.join(output_path, "responder_by_fov.csv"), index=False)
+        resp_fov_tests.to_csv(os.path.join(output_path, "responder_fov_tests.csv"), index=False)
+        print_success("Saved: responder_by_fov / responder_fov_tests (.csv)")
+        
 # ------------------------------------------------------------
 # Population check (1 vs 2 Gaussian components per condition)
 # ------------------------------------------------------------
@@ -2847,6 +3200,7 @@ else:
 # Field-of-view (FOV) analyses
 # ------------------------------------------------------------
 fov_summary = fov_E = fov_mixed = fov_det = fov_det_tests = fov_pop = fov_pop_summary = None
+fov_pairs = fov_mixed_pairs = fov_t0_pairs = None
 if HAVE_FOV:
     print_header("FIELD OF VIEW (FOV) ANALYSIS")
     fov_summary = build_fov_summary(df_all)
@@ -2857,7 +3211,16 @@ if HAVE_FOV:
     fov_E["pairwise"].to_csv(os.path.join(output_path, "E_fov_tests_vs_reference.csv"), index=False)
     fov_mixed = run_mixed_models(df_all, stats_ref)
     fov_mixed.to_csv(os.path.join(output_path, "E_mixed_model.csv"), index=False)
-    print_success("Saved: fov_summary / E_fov_* / E_mixed_model (.csv)")
+    fov_pairs = run_fov_all_pairs(df_all, stats_ref)
+    fov_pairs.to_csv(os.path.join(output_path, "E_fov_all_pairs_tests.csv"), index=False)
+    fov_mixed_pairs = run_mixed_all_pairs(df_all, stats_ref)
+    fov_mixed_pairs.to_csv(os.path.join(output_path, "E_mixed_all_pairs.csv"), index=False)
+    _t0 = (df_all.dropna(subset=["fov_id"])
+           .groupby(["prefix", "fov_id"])["t0_ch0_tau_median"].median().reset_index())
+    fov_t0_pairs = fov_pair_tests(_t0, ["t0_ch0_tau_median"],
+                                  [p for p in DATASET_ORDER if p in set(_t0["prefix"])], stats_ref)
+    fov_t0_pairs.to_csv(os.path.join(output_path, "tau0_fov_all_pairs.csv"), index=False)
+    print_success("Saved: E_fov_all_pairs_tests / E_mixed_all_pairs / tau0_fov_all_pairs (.csv)")
     if HAVE_DETECTION:
         fov_det, fov_det_tests, _per = run_fov_detection(df_all, stats_ref)
         _per.to_csv(os.path.join(output_path, "acceptor_detection_by_fov.csv"), index=False)
@@ -2870,6 +3233,134 @@ if HAVE_FOV:
     _small = fov_summary[fov_summary["n_cells"] < FOV_MIN_CELLS]
     if len(_small):
         print_warning(f"{len(_small)} FOV(s) with < {FOV_MIN_CELLS} cells (see fov_summary.csv)")
+
+
+# ------------------------------------------------------------
+# Optional summary figures (SUMMARY_FIGS)
+# ------------------------------------------------------------
+def plot_E_fov_medians(df, ref, times=("t1", "t2")):
+    """Superplot, one panel per timepoint (shared y): all cells (faint), FOV medians
+    (larger, outlined), bar = median of FOV medians, band = range of reference FOVs.
+    Open symbols from OPEN_FOVS."""
+    d = df.dropna(subset=["fov_id"])
+    conds = [p for p in DATASET_ORDER if p in set(d["prefix"])]
+    open_set = {(c, str(f), m) for c, f, m in OPEN_FOVS}
+    tag = f"_{SET_LABEL}" if SET_LABEL else ""
+    w = max(MIN_CONDITION_PLOT_WIDTH, WIDTH_PER_CONDITION * len(conds))
+    fig, axes = plt.subplots(1, len(times), figsize=(w * len(times), PLOT_SIZE[1]),
+                             sharey=True, squeeze=False)
+    axes = axes[0]
+    jit = np.random.default_rng(0)
+    for ax, t in zip(axes, times):
+        k = t[-1]                                       # "1" / "2"
+        col = f"E{k}_median"
+        cells = d[["prefix", "fov_id", FOV_COLUMN, col]].dropna(subset=[col])
+        fm = (cells.groupby(["prefix", "fov_id"])
+                   .agg(v=(col, "median"), fov=(FOV_COLUMN, "first")).reset_index())
+        rv = fm.loc[fm["prefix"] == ref, "v"]
+        if len(rv):
+            ax.axhspan(rv.min(), rv.max(), color=DATASET_PALETTE.get(ref, "gray"),
+                       alpha=0.2, lw=0, zorder=1)
+        sns.stripplot(data=cells, x="prefix", y=col, hue="prefix", order=conds,
+                      hue_order=conds, palette=DATASET_PALETTE, size=STRIP_SIZE,
+                      alpha=STRIP_ALPHA, ax=ax, legend=False, zorder=2)
+        for i, c in enumerate(conds):
+            s = fm[fm["prefix"] == c]
+            if s.empty:
+                continue
+            x = i + jit.uniform(-0.12, 0.12, len(s))
+            y = s["v"].to_numpy()
+            op = np.array([(c, str(f), f"E{k}") in open_set for f in s["fov"]])
+            clr = DATASET_PALETTE.get(c, "gray")
+            ax.scatter(x[~op], y[~op], s=14, color=clr, edgecolor=LINE_COLOR,
+                       linewidth=LINE_WIDTH, zorder=6)
+            ax.scatter(x[op], y[op], s=14, facecolor="none", edgecolor=clr,
+                       linewidth=LINE_WIDTH * 2, zorder=6)
+            ax.hlines(np.median(y), i - 0.3, i + 0.3, color=LINE_COLOR,
+                      lw=LINE_WIDTH * 2, zorder=7)
+        ax.set_xticks(range(len(conds)))
+        ax.set_xticklabels(conds)
+        wrap_condition_labels(ax)
+        ax.set_xlim(-0.6, len(conds) - 0.4)
+        ax.set_title(fmt_time(t))
+        ax.set_xlabel("Condition")
+        ax.set_ylabel("Efficiency ($E$)" if ax is axes[0] else "")
+        add_horizontal_grid(ax)
+        sns.despine(ax=ax)
+    if E_AXIS_LIMITS:
+        axes[0].set_ylim(E_AXIS_LIMITS)                 # sharey -> applies to all panels
+    save_figure(fig, f"FIG_E_fov{tag}")
+
+
+def plot_E_by_atto_status(df, times=("t1", "t2"), filename="FIG_E_by_ATTO_status"):
+    """E of ATTO-negative vs ATTO-positive cells per condition, classified at the
+    SAME timepoint as E; n per box shown above the data. One panel per timepoint."""
+    rows = []
+    for t in times:
+        k = t[-1]
+        s = df[["prefix", f"E{k}_median", f"atto_pos_{t}"]].dropna()
+        s = s.rename(columns={f"E{k}_median": "E"})
+        s["status"] = np.where(s[f"atto_pos_{t}"].astype(bool), "ATTO-positive", "ATTO-negative")
+        s["time"] = t
+        rows.append(s[["prefix", "E", "status", "time"]])
+    long = pd.concat(rows, ignore_index=True)
+    conds = [p for p in DATASET_ORDER if p in set(long["prefix"])]
+    hue_order = ["ATTO-negative", "ATTO-positive"]
+    pal = {"ATTO-negative": "#8c8c8c", "ATTO-positive": "#d62728"}
+    w = max(MIN_CONDITION_PLOT_WIDTH, WIDTH_PER_CONDITION * len(conds))
+    fig, axes = plt.subplots(1, len(times), figsize=(w * len(times), PLOT_SIZE[1]),
+                             sharey=True, squeeze=False)
+    axes = axes[0]
+    for ax, t in zip(axes, times):
+        sub = long[long["time"] == t]
+        sns.boxplot(data=sub, x="prefix", y="E", hue="status", order=conds,
+                    hue_order=hue_order, palette=pal, dodge=True, width=BOX_WIDTH,
+                    linewidth=LINE_WIDTH, showfliers=False, ax=ax)
+        for patch in ax.patches:
+            patch.set_facecolor(mcolors.to_rgba(patch.get_facecolor(), 0.30))
+        sns.stripplot(data=sub, x="prefix", y="E", hue="status", order=conds,
+                      hue_order=hue_order, palette=pal, dodge=True, size=STRIP_SIZE,
+                      alpha=STRIP_ALPHA, ax=ax, legend=False)
+        ax.set_title(fmt_time(t))
+        ax.set_xlabel("Condition")
+        ax.set_ylabel("Efficiency ($E$)" if ax is axes[0] else "")
+        wrap_condition_labels(ax)
+        add_horizontal_grid(ax)
+        sns.despine(ax=ax)
+        if ax is not axes[-1]:
+            ax.get_legend().remove()
+
+    # y-range (shared) with headroom, then n= just above each group's data
+    lo, hi = E_AXIS_LIMITS if E_AXIS_LIMITS else axes[0].get_ylim()
+    r = hi - lo
+    axes[0].set_ylim(lo, hi + 0.08 * r)
+    for ax, t in zip(axes, times):
+        sub = long[long["time"] == t]
+        for i, c in enumerate(conds):
+            for j, st in enumerate(hue_order):
+                g = sub.loc[(sub["prefix"] == c) & (sub["status"] == st), "E"]
+                if len(g):
+                    y = min(g.max(), hi) + 0.02 * r      # clipped to the axis if cells exceed the limit
+                    ax.text(i + (j - 0.5) * BOX_WIDTH / 2, y, f"n={len(g)}",
+                            ha="center", va="bottom", fontsize=6, color=LINE_COLOR)
+
+    sns.move_legend(axes[-1], **LEGEND_KWARGS)
+    axes[-1].get_legend().set_title("Classification")
+    style_legend_text(axes[-1].get_legend())
+    save_figure(fig, filename)
+
+
+if SUMMARY_FIGS:
+    print_header("SUMMARY FIGURES")
+    if HAVE_FOV:
+        plot_E_fov_medians(df_all, stats_ref)
+    else:
+        print_warning("No FOV column - FOV-median figures skipped.")
+    if HAVE_DETECTION:
+        plot_E_by_atto_status(df_all)
+    else:
+        print_warning("No acceptor columns - E-by-ATTO-status figure skipped.")
+
 
 # ------------------------------------------------------------
 # Human-readable report
@@ -3066,8 +3557,50 @@ if HAVE_FOV:
         add("    fov_explained_pct near 100: the 'populations' are mostly different FOVs.")
     else:
         add("(no condition was called '2 populations')")
+    add()
+    add("9g. E per FOV: ALL pairs of conditions (Mann-Whitney U on FOV medians)")
+    add("    p_holm_all_pairs = Holm over every pair (use for between-formulation statements);")
+    add("    p_holm_vs_reference = Holm over the comparisons with the reference only.")
+    add("    min_p_possible = smallest p attainable with that many FOVs; if min_p_possible x number of")
+    add("    pairs exceeds 0.05, this test cannot reach significance after Holm (use 9h).")
+    add(_fmt(fov_pairs.round(4)) if fov_pairs is not None and len(fov_pairs) else "(none)")
+    add()
+    add("9h. E: ALL pairs, each from its own two-group mixed model E ~ condition + (1 | FOV)")
+    add("    (Wald t, between-within df, Holm over all pairs; CI = 95% CI of the difference).")
+    add(_fmt(fov_mixed_pairs.round(4)) if fov_mixed_pairs is not None and len(fov_mixed_pairs) else "(none)")
+    add()
+    add("9i. Baseline donor lifetime t0, ALL pairs (Mann-Whitney U on FOV medians, Holm)")
+    add(_fmt(fov_t0_pairs.round(4)) if fov_t0_pairs is not None and len(fov_t0_pairs) else "(none)")
 else:
     add("Not available: no FOV column found.")
+add()
+
+add("-" * 72)
+add("10. FRACTION OF RESPONDERS BY E, AND ATTO vs. E")
+add("-" * 72)
+if resp_summary is not None:
+    add(f"Responder = E above the threshold from reference '{stats_ref}' ({RESP_BASIS}): "
+        f"t1 {RESP_THR['t1']:.3f}, t2 {RESP_THR['t2']:.3f}.")
+    add("The reference's own fraction is ~(100 - percentile)% by construction (false-positive rate).")
+    add(resp_summary[["n_cells", "n_pos_t1", "pct_pos_t1", "n_pos_t2", "pct_pos_t2",
+                      "n_pos_any", "pct_pos_any", "n_pos_both", "pct_pos_both"]].round(1).to_string())
+    add()
+    add("10a. Fisher's exact, all pairs of conditions (cell level, optimistic; Holm within each timepoint):")
+    add(_fmt(resp_tests.round(4)))
+    add()
+    add("10b. FOV level: % responders per FOV, all pairs (Mann-Whitney U on per-FOV %, Holm):")
+    add(_fmt(resp_fov_tests.round(4)) if resp_fov_tests is not None and len(resp_fov_tests)
+        else "(not available)")
+    add()
+    add("10c. ATTO-positive cells that do NOT respond (upper bound for 'associated but not translocated';")
+    add("     weak true responses below the threshold are counted as non-responders):")
+    add(_fmt(atto_resp.round(3)) if atto_resp is not None and len(atto_resp) else "(none)")
+else:
+    add("Responders: not available (reference condition missing).")
+add()
+add("10d. E of ATTO-positive minus ATTO-negative cells within each condition, E ~ atto + (1 | FOV)")
+add("     (Holm across conditions x timepoints):")
+add(_fmt(atto_E.round(4)) if atto_E is not None and len(atto_E) else "(not available)")
 add()
 
 add("-" * 72)
@@ -3093,6 +3626,12 @@ add("  should be estimated from the reference condition.")
 add(f"* Cliff's delta CIs: percentile bootstrap ({N_BOOT} resamples, {100 * (1 - CI_ALPHA):.0f}%, {_ci_unit}),")
 add("  not corrected for multiple comparisons. With ~6 FOVs per condition they are rough.")
 add("* Holm correction is applied within each metric/timepoint family, not across metrics or timepoints.")
+add("* Between-group comparisons: p_holm_all_pairs corrects over every pair of conditions; "
+    "p_holm_vs_reference over the comparisons with the reference only. State which family is quoted.")
+add("* Run each experimental set (e.g. labelled and unlabelled) in its own folder; pooling sets "
+    "adds cross-set pairs and inflates the Holm family.")
+add("* Responder and ATTO-positive fractions depend on their thresholds; check that conclusions "
+    "hold for other percentiles / fixed thresholds.")
 add("* Median-based E is used throughout; mean-based E is in valid_cells.csv.")
 
 report_text = "\n".join(L)
@@ -3117,6 +3656,8 @@ run_config = dict(
                       if "threshold_factor" in df_all.columns else None),
     rename_map=RENAME_MAP, n_cells_kept=int(len(df_all)), n_cells_removed=int(len(removed)),
     fov_column=FOV_COLUMN if HAVE_FOV else None, star_basis=STAR_BASIS, cluster_boot=CLUSTER_BOOT,
+    responder_thresholds=RESP_THR, responder_percentile=RESPONDER_PERCENTILE,
+    responder_fixed_thr=RESPONDER_FIXED_THR,
     versions=dict(python=sys.version.split()[0], numpy=np.__version__,
                   pandas=pd.__version__, seaborn=sns.__version__)
 )
