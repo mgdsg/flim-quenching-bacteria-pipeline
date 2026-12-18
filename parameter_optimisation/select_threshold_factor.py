@@ -117,6 +117,7 @@ allr = allr.set_index(KEY).loc[matched].reset_index()
 
 # same segmentation across runs
 assert allr.groupby(KEY)["area"].nunique().max() == 1, "labels differ between runs"
+allr.to_csv(OUT_DIR / "kappa_benchmark_cells.csv", index=False)
 
 print("=" * 70)
 print(f"QC: donor t0 >= {DONOR_MIN}, baseline > {BASE_MIN} ps, E in {E_RANGE}, "
@@ -142,6 +143,7 @@ out.round(4).to_csv(OUT_DIR / "kappa_benchmark.csv")
 # Decision
 ref = out.loc[REF_K]
 res = pd.DataFrame({
+    "E1_rSD_ratio": out["E1_rSD"] / ref["E1_rSD"],
     "E2_rSD_ratio": out["E2_rSD"] / ref["E2_rSD"],
     "E1_median_shift": out["E1_median"] - ref["E1_median"],
     "E2_median_shift": out["E2_median"] - ref["E2_median"]})

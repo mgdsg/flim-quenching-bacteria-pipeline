@@ -30,7 +30,7 @@ DONOR_MIN, BASE_MIN = 85, 750      # ATTO set: 85, 750
 E_RANGE = (-0.2, 1.2)
 TAU_MIN_VALID = 1                  # ps, same as pipeline TAU_MIN_VALID
 SHIFT_TOL = 0.02                   # limit used in the kappa benchmark
-
+w
 KEY = [COND, "position", "label"]  # a cell is unique only within condition
 OUT_DIR = Path(runs[REF_K]).parent / "kappa_treated_check"
 OUT_DIR.mkdir(exist_ok=True)
@@ -114,6 +114,9 @@ cov.to_csv(OUT_DIR / "1_coverage.csv", index=False)
 # 2) Paired shift in E per cell
 vals = ["E1_median", "E2_median", COV1, COV2]
 w = allr.pivot(index=KEY, columns="kappa", values=vals)
+wf = w.copy()
+wf.columns = [f"{a}_k{b:g}" for a, b in wf.columns]
+wf.reset_index().to_csv(OUT_DIR / "paired_cells.csv", index=False)
 
 rows = []
 for cond, g in w.groupby(level=COND):

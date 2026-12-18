@@ -36,13 +36,16 @@ runs = {1: r"\PATH\TO\PNA 1x1 thr1\flim_results_dark_none_ptau",   # PNA
 REF_NAME = None                    # e.g. "PNA" if the csv holds several conditions
 TAU = "ptau"
 
-DONOR_MIN, BASE_MIN = 85, 750      # PNA set: 85, 750; Controls set: 160, 2500
+DONOR_MIN, BASE_MIN = 85, 750      # ATTO set: 85, 750; Controls set: 160, 2500
 E_RANGE = (-0.2, 1.2)
 TAU_MIN_VALID = 1                  # ps
 
 N_BOOT = 2000
 AREA_RATIO = (0.7, 1.4)            # matched cells must have similar area
 rng = np.random.default_rng(1)
+
+OUT_DIR = Path(runs[1]).parent / "binning_comparison"
+OUT_DIR.mkdir(exist_ok=True)
 
 
 # Helpers
@@ -110,6 +113,8 @@ print("Cells with finite E -> after QC:",
       {n: f"{n_before[n]} -> {len(frames[n])}" for n in frames})
 print("=" * 70)
 
+pd.concat(frames.values(), ignore_index=True).to_csv(OUT_DIR / "binning_cells.csv", index=False)
+
 # ---- 1) distribution comparison ----
 rows = []
 for n, g in frames.items():
@@ -138,9 +143,12 @@ def boot_ratio(col):
 
 
 print("\n--- 2) robust SD ratio (2x2 / 1x1), FOVs resampled ---")
+ratio_rows = []
 for col in ("E1", "E2"):
     est, lo, hi = boot_ratio(col)
     print(f"{col}: {est:.2f}  [95% CI {lo:.2f}, {hi:.2f}]")
+    ratio_rows.append({"E": col, "ratio": est, "lo": lo, "hi": hi})
+pd.DataFrame(ratio_rows).to_csv(OUT_DIR / "binning_ratio.csv", index=False)
 
 # ---- 3) spatially matched cells ----
 a, b = frames[1], frames[2]
@@ -166,3 +174,4 @@ if len(m):
     print("median paired difference (2x2 - 1x1): "
           f"E1 {np.median(m.E1_2x2 - m.E1_1x1):.3f}, "
           f"E2 {np.median(m.E2_2x2 - m.E2_1x1):.3f}")
+m.to_csv(OUT_DIR / "binning_matched.csv", index=False)

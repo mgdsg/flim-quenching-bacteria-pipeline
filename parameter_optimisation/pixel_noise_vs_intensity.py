@@ -28,7 +28,7 @@ res_dir = Path(r"C:\PATH\TO\PNA 1x1 thr0\flim_results_dark_none_ptau")     # val
 REF_NAME = None            # e.g. "PNA" if the csv holds several conditions; None = all
 TAU = "ptau"
 
-DONOR_MIN, BASE_MIN = 85, 750        # ATTO set: 85, 750; Controls set: 160, 2500
+DONOR_MIN, BASE_MIN = 85, 750        # ATTO set: 85, 750; Saline set: 160, 2500
 E_RANGE = (-0.2, 1.2)
 TAU_MIN_VALID = 1
 
@@ -84,6 +84,7 @@ cells = load_cells()
 print(f"Cells passing QC (donor >= {DONOR_MIN}, baseline > {BASE_MIN}, E in {E_RANGE}): {len(cells)}")
 print(cells.groupby("prefix").size().to_string())
 
+share_rows = []
 for T in ("t1", "t2"):
     rel, inten, n_cells = pooled_pixels(cells, T)
     print("\n" + "=" * 78)
@@ -127,4 +128,8 @@ for T in ("t1", "t2"):
     # C) what each kappa would remove (this run is kappa = 0)
     print("\nC) share of pooled pixels below each kappa cutoff")
     for name, cut in KAPPA_CUTOFFS.items():
-        print(f"   {name:<7} cutoff {cut:>4} counts: {100 * np.mean(inten < cut):5.1f} % of pixels")
+        pct = 100 * np.mean(inten < cut)
+        print(f"   {name:<7} cutoff {cut:>4} counts: {pct:5.1f} % of pixels")
+        share_rows.append({"time": T, "kappa": name, "cutoff": cut, "pct_pixels": pct})
+        
+pd.DataFrame(share_rows).to_csv(tif_dir.parent / "pixel_noise_kappa_share.csv", index=False)
