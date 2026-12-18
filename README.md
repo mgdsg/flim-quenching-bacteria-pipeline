@@ -212,19 +212,9 @@ If you use this pipeline, please cite the underlying software it depends on:
 - **PhasorPy** – Schneider, Gohlke, et al. (see the [PhasorPy documentation](https://www.phasorpy.org) for the current citation)
 - **Cellpose** – Stringer, Wang, Michaelos & Pachitariu (see the [Cellpose repository](https://github.com/MouseLand/cellpose) for the current citation)
 
-If this pipeline was used in a publication, add the reference here:
+Since this pipeline is associated with a publication, please cite it:
 
-> *[Your name(s), title, journal, year, DOI]*
-
----
-
-## Acknowledgements
-
-<!-- Replace the text below with the exact acknowledgement wording and grant reference required by your FCT scholarship contract. -->
-
-This work was supported by [Fundação para a Ciência e a Tecnologia (FCT)] through [doctoral grant reference number].
-
-[Optional: thank your supervisor(s), your research unit/institute, collaborators, the microscopy facility, or anyone who contributed ideas, data or testing.]
+> **Donor-based FLIM quenching for single-cell, time-resolved characterisation of antisense PNA delivery vectors in *E. coli*** - Gomes, Civita et al. - Submitted to Frontiers in Bioengineering and Biotechnology
 
 ---
 
@@ -234,4 +224,4 @@ This project is released under the [MIT License](LICENSE).
 
 ## Contact
 
-[Your name] – [your email or institutional page]
+Mariana Gomes – up201303475@up.pt
