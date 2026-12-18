@@ -214,7 +214,7 @@ If you use this pipeline, please cite the underlying software it depends on:
 
 Since this pipeline is associated with a publication, please cite it:
 
-> **Donor-based FLIM quenching for single-cell, time-resolved characterisation of antisense PNA delivery vectors in *E. coli*** - Gomes, Civita et al. - Submitted to Frontiers in Bioengineering and Biotechnology
+- **Donor-based FLIM quenching for single-cell, time-resolved characterisation of antisense PNA delivery vectors in *E. coli*** - Gomes, Civita et al. - Submitted to Frontiers in Bioengineering and Biotechnology
 
 ---
 
